@@ -57,3 +57,4 @@ src/*.dll
 # binary output
 *.bin
 protobuf
+unoptimized_protobuf

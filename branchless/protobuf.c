@@ -18,7 +18,7 @@
 #if defined(_MSC_VER)
 #define INTERNAL_FORCEINLINE __forceinline inline
 #elif defined(__clang__) || defined(__GNUC__)
-#define INTERNAL_FORCEINLINE __attribute__((always_inline)) inline
+#define INTERNAL_FORCEINLINE
 #else
 #error need force inline for this compiler
 #endif
@@ -27,7 +27,8 @@ INTERNAL_FORCEINLINE static unsigned long nthset(unsigned long x, unsigned n) {
     return _tzcnt_u64(_pdep_u64(1ULL << n, x)) + 1UL;
 }
 
-INTERNAL_FORCEINLINE static __m512i parse_protobuf(const unsigned char *data, unsigned int *consumed_bytes) {
+INTERNAL_FORCEINLINE static __m512i parse_protobuf(const unsigned char *data,
+                                                   unsigned int *consumed_bytes) {
     const __m512i protobuf_bytes = _mm512_loadu_si512(data);
     const __m512i protobuf_data_bytes =
         _mm512_and_si512(protobuf_bytes, _mm512_set1_epi8(0b01111111));
@@ -85,12 +86,9 @@ INTERNAL_FORCEINLINE static __m512i parse_protobuf(const unsigned char *data, un
         _mm512_maskz_sub_epi8(0x1111111111111111UL, compressed_ends, compressed_starts);
 
     const __mmask64 byte_0 = 0x1111111111111111UL;
-    const __mmask64 byte_1 = _kand_mask64(
-        byte_0 << 1UL, _mm512_cmpge_epi8_mask(length_per_lane, _mm512_set1_epi8(1)) << 1UL);
-    const __mmask64 byte_2 = _kand_mask64(
-        byte_0 << 2UL, _mm512_cmpge_epi8_mask(length_per_lane, _mm512_set1_epi8(2)) << 2UL);
-    const __mmask64 byte_3 = _kand_mask64(
-        byte_0 << 3UL, _mm512_cmpge_epi8_mask(length_per_lane, _mm512_set1_epi8(3)) << 3UL);
+    const __mmask64 byte_1 = byte_0 << 1UL;
+    const __mmask64 byte_2 = byte_0 << 2UL;
+    const __mmask64 byte_3 = byte_0 << 3UL;
 
     const __m512i seperated_bytes_0 =
         _mm512_maskz_permutexvar_epi8(byte_0, compressed_starts, protobuf_data_bytes);
@@ -105,9 +103,15 @@ INTERNAL_FORCEINLINE static __m512i parse_protobuf(const unsigned char *data, un
     seperated_bytes_2 = _mm512_ror_epi32(seperated_bytes_2, 2);
     seperated_bytes_3 = _mm512_ror_epi32(seperated_bytes_3, 3);
 
-    __m512 out_bytes = _mm512_or_epi32(seperated_bytes_0, seperated_bytes_1);
+    __m512i out_bytes = _mm512_or_epi32(seperated_bytes_0, seperated_bytes_1);
     out_bytes = _mm512_or_epi32(out_bytes, seperated_bytes_2);
     out_bytes = _mm512_or_epi32(out_bytes, seperated_bytes_3);
+
+    // set lower 7, 14, 21 and 28 respectively
+    const __m512i out_bytes_masking_bytes = _mm512_set4_epi32(0xFFFFFFF, 0x1FFFFF, 0x3FFF, 0x7F);
+    const __m512i out_bytes_mask =
+        _mm512_permutexvar_epi32(length_per_lane, out_bytes_masking_bytes);
+    out_bytes = _mm512_and_epi32(out_bytes, out_bytes_mask);
 
     return out_bytes;
 }
@@ -163,7 +167,7 @@ INTERNAL_FORCEINLINE static __m512i parse_protobuf(const unsigned char *data, un
  */
 
 INTERNAL_FORCEINLINE static unsigned int U32FromVarInt128Branchless(const unsigned char *data,
-                                               unsigned long *bytes_read) {
+                                                                    unsigned long *bytes_read) {
     // ASSERT(data.size >= *ip + 8, "Function requires overallocation to safely
     // read 8 bytes from data[ip].");
 
@@ -179,18 +183,12 @@ INTERNAL_FORCEINLINE static unsigned int U32FromVarInt128Branchless(const unsign
     // this is the size of our varint
     const unsigned long varint_size = __tzcnt_u64(~set_contiuation_bits) + 1L;
 
-    // set the lowest n bytes to all ones
-    const unsigned long lowest_n_bytes_ones = (1UL << (varint_size * 8UL)) - 1UL;
-    // const unsigned long lowest_n_bytes_ones = _bzhi_u64(bitmask64, varint_size
-    // * 8UL);
-
-    // create the pext mask but only pext the lower "size" bytes.
-    const unsigned long relevat_bytes_extraction_mask =
-        (~continuation_bits_mask) & lowest_n_bytes_ones;
-
-    const unsigned long decoded_val = _pext_u64(bytes, relevat_bytes_extraction_mask);
+    // extract data bits
+    const unsigned long decoded_val = _pext_u64(bytes, ~continuation_bits_mask);
     *bytes_read = varint_size;
-    return (unsigned int)decoded_val;
+
+    // zero all bits that do not belong to this varint
+    return (unsigned int)_bzhi_u64(decoded_val, varint_size * 7UL);
 }
 
 void usage(const char *name) {
