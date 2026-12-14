@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define SEIDEL_TRIANGULATION 0
 
@@ -97,6 +98,7 @@ struct GeoJsonRenderOptions {
     bool show_node_endpoints;
     bool show_triangulation;
     bool show_vertex_numbers;
+    bool show_bounding_box;
 };
 
 static void init_all_arrays(Arena *arena, GeoJson *base, S32 capacity) {
@@ -382,10 +384,24 @@ static GeoJson *serialize(Arena *arena, JsonNode *root) {
                 ContourFromJsonArray(contour_array, &render_data->polygon_coords);
                 contour_array = contour_array->next;
             }
-            Earcut(&render_data->polygon_triangles,
-                   (Coord2Slice){.v = vertices,
-                                 .count = render_data->polygon_coords.count - first_coordinate_idx},
-                   S32SliceFromArray(&contour_sizes));
+            {
+                struct timespec parse_start, parse_end;
+                timespec_get(&parse_start, TIME_ACTIVE);
+                // work done here
+                // ------------------------------------------------------------------
+                Earcut(&render_data->polygon_triangles,
+                       (Coord2Slice){.v = vertices,
+                                     .count =
+                                         render_data->polygon_coords.count - first_coordinate_idx},
+                       S32SliceFromArray(&contour_sizes));
+                // ------------------------------------------------------------------
+                timespec_get(&parse_end, TIME_ACTIVE);
+                const S64 parse_ns =
+                    (parse_end.tv_nsec + Billion(parse_end.tv_sec - parse_start.tv_sec)) -
+                    parse_start.tv_nsec;
+                fprintf(stdout, "%d,%ld\n",
+                        render_data->polygon_coords.count - first_coordinate_idx, parse_ns);
+            }
 
 #endif
 
@@ -468,11 +484,24 @@ static GeoJson *serialize(Arena *arena, JsonNode *root) {
                     ContourFromJsonArray(contour_array, &render_data->polygon_coords);
                     contour_array = contour_array->next;
                 }
-                Earcut(&render_data->polygon_triangles,
-                       (Coord2Slice){.v = vertices,
-                                     .count =
-                                         render_data->polygon_coords.count - first_coordinate_idx},
-                       S32SliceFromArray(&contour_sizes));
+                {
+                    struct timespec parse_start, parse_end;
+                    timespec_get(&parse_start, TIME_ACTIVE);
+                    // work done here
+                    // ------------------------------------------------------------------
+                    Earcut(&render_data->polygon_triangles,
+                           (Coord2Slice){.v = vertices,
+                                         .count = render_data->polygon_coords.count -
+                                                  first_coordinate_idx},
+                           S32SliceFromArray(&contour_sizes));
+                    // ------------------------------------------------------------------
+                    timespec_get(&parse_end, TIME_ACTIVE);
+                    const S64 parse_ns =
+                        parse_end.tv_nsec + Billion(parse_end.tv_sec - parse_start.tv_sec) -
+                        parse_start.tv_nsec;
+                    fprintf(stdout, "%d,%ld\n",
+                            render_data->polygon_coords.count - first_coordinate_idx, parse_ns);
+                }
 
 #endif
 
@@ -525,7 +554,7 @@ static GeoJson *geo_json_parse(Arena *arena, char *filepath) {
     fread(file_content, (size_t)fsize, 1, f);
     fclose(f);
 
-    JsonNode *root = JsonNodeFromString(arena, file_content);
+    JsonNode *root = JsonNodeFromString(scratch.arena, file_content);
     assert(root->type == JSON_OBJECT);
     GeoJson *serialized = serialize(arena, root);
 
@@ -683,6 +712,7 @@ void GeoJsonDisplayFile(char *filename, Screen screen) {
     Arena *arena = GetScratch().arena;
     Temp_Arena_Memory scratch_parse = temp_arena_memory_begin(arena);
     GeoJson *serialized_coords = geo_json_parse(scratch_parse.arena, filename);
+    // return;
 
     //--------------------------------------------------------------------------------------
     // Initialization
@@ -708,6 +738,8 @@ void GeoJsonDisplayFile(char *filename, Screen screen) {
         // Update
         //----------------------------------------------------------------------------------
 
+        if (IsKeyPressed(KEY_B))
+            render_options.show_bounding_box ^= true;
         if (IsKeyPressed(KEY_NINE))
             render_options.show_node_endpoints = false;
         if (IsKeyPressed(KEY_ZERO))
@@ -729,6 +761,11 @@ void GeoJsonDisplayFile(char *filename, Screen screen) {
         BeginMode2D(camera);
         {
             DrawMesh(mesh, material, MatrixIdentity());
+            if (render_options.show_bounding_box) {
+                const BoundingBox bbox = GetMeshBoundingBox(mesh);
+                DrawRectangleLines((S32)bbox.min.x, (S32)bbox.min.y, (S32)(bbox.max.x - bbox.min.x),
+                                   (S32)(bbox.max.y - bbox.min.y), GREEN);
+            }
             const Vector2 top_left = Vector2FromCoord2(Coord2WebMecartorFromWGS84(-180.0, 90.0));
             const Vector2 bot_right = Vector2FromCoord2(Coord2WebMecartorFromWGS84(180.0, -90.0));
             const Rectangle r = (Rectangle){top_left.x, top_left.y, bot_right.x - top_left.x,

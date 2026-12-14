@@ -610,9 +610,14 @@ static void GPU_DataFromCoordinates(VtpkFile *vtpk_file, const VT_CoordinateSlic
             U32 uncompressed_tile_size;
             memcpy(&uncompressed_tile_size, uncompressed_tile_size_location, sizeof(U32));
             assert(uncompressed_tile_size > 0);
-            const MVT_ProtobufData mvt_protobuf =
-                (MVT_ProtobufData){.v = arena_alloc(scratch.arena, uncompressed_tile_size),
-                                   .size = uncompressed_tile_size};
+
+            // to allow for reading off the end of the buffer when using SIMD to decode the
+            // information allocate zeroed memory at the end of the buffer.
+            const U32 overallocation_size = 16;
+
+            const MVT_ProtobufData mvt_protobuf = (MVT_ProtobufData){
+                .v = arena_alloc(scratch.arena, uncompressed_tile_size + overallocation_size),
+                .size = uncompressed_tile_size};
 
             mz_stream stream = {0};
             stream.next_in = file_content + compressed_mvt.tile_offset;

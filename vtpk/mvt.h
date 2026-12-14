@@ -6,6 +6,7 @@
 #include "../triangulate/earcut.h"
 #include "types.h"
 #include <assert.h>
+#include <immintrin.h>
 #include <raylib.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -154,6 +155,31 @@ INTERNAL_FORCEINLINE static S32 ParameterIntegerFromZigzagInteger(U32 zigzag_val
     return (S32)((zigzag_value >> 1) ^ (-(zigzag_value & 1)));
 }
 
+// reads a maximum of 5 bytes. Caller must ensure that we can read at least 8 bytes.
+INTERNAL_FORCEINLINE static U32 U32FromVarInt128Branchless(MVT_ProtobufData data, U64 *ip) {
+    //ASSERT(data.size >= *ip + 8, "Function requires overallocation to safely read 8 bytes from data[ip].");
+
+    U64 bytes;
+    memcpy(&bytes, &data.v[*ip], sizeof(bytes));
+
+    // isolate the highest bit in every byte
+    const U64 continuation_bits_mask = 0x8080808080808080UL;
+
+    // lower 8 bits contain the set continuation bits
+    const U64 set_contiuation_bits = _pext_u64(bytes, continuation_bits_mask);
+
+    // this is the size of our varint
+    const U64 varint_size = __tzcnt_u64(~set_contiuation_bits) + 1L;
+
+    // extract data bits
+    const U64 data_bits = _pext_u64(bytes, ~continuation_bits_mask);
+    *ip += varint_size;
+
+    // zero all bits that do not belong to this varint
+    const U32 decoded_val = (U32)_bzhi_u64(data_bits, varint_size * 7UL);
+    return decoded_val;
+}
+
 static U64 DecodeVarInt128(const MVT_ProtobufData data, U32 allowed_bytes_read, U64 *ip) {
     U64 result = 0;
     S32 shift = 0;
@@ -165,6 +191,33 @@ static U64 DecodeVarInt128(const MVT_ProtobufData data, U32 allowed_bytes_read, 
         }
     }
     ERROR_MSG("invalid VarInt128 detected");
+}
+
+static U64 DecodeVarInt128Branchless(const MVT_ProtobufData data, U64 *ip) {
+    U64 lower_8_bytes;
+    U64 upper_2_bytes = 0;
+    memcpy(&lower_8_bytes, &data.v[*ip], sizeof(lower_8_bytes));
+    memcpy(&upper_2_bytes, &data.v[*ip + sizeof(lower_8_bytes)], 2);
+
+    // isolate the highest bit in every byte
+    const U64 continuation_bits_mask = 0x8080808080808080UL;
+
+    // lower 8 bits contain the set continuation bits
+    const U64 set_contiuation_bits = _pext_u64(lower_8_bytes, continuation_bits_mask);
+
+    const U64 lower_continuation_bits_count = __tzcnt_u64(~set_contiuation_bits);
+
+    const U64 nineth_byte_is_continuation = ((upper_2_bytes & 0x80UL) >> 7UL) & (lower_continuation_bits_count == 8UL);
+
+    // this is the size of our varint
+    const U64 varint_size = lower_continuation_bits_count + 1L + nineth_byte_is_continuation;
+
+    // create the pext mask but only pext the lower "size" bytes.
+    const U64 decoded_lower_8_bytes = _pext_u64(lower_8_bytes, ~continuation_bits_mask);
+
+    const U64 decoded_upper_2_bytes = _pext_u64(upper_2_bytes, ~continuation_bits_mask) << 56UL;
+    *ip += varint_size;
+    return _bzhi_u64(decoded_lower_8_bytes + decoded_upper_2_bytes, varint_size * 7UL);
 }
 
 static S64 DecodeVarInt128Signed(const MVT_ProtobufData data, U32 allowed_bytes_read, U64 *ip) {
@@ -190,12 +243,24 @@ INTERNAL_FORCEINLINE static S64 S64FromVarInt128(MVT_ProtobufData data, U64 *ip)
 }
 
 INTERNAL_FORCEINLINE static U64 U64FromVarInt128(MVT_ProtobufData data, U64 *ip) {
-    return DecodeVarInt128(data, 10, ip);
+    //return DecodeVarInt128(data, 10, ip);
+    return DecodeVarInt128Branchless(data, ip);
 }
 
 INTERNAL_FORCEINLINE static U32 U32FromVarInt128(MVT_ProtobufData data, U64 *ip) {
-    return safe_cast_u32(DecodeVarInt128(data, 5, ip));
+    //return safe_cast_u32(DecodeVarInt128(data, 5, ip));
+    return U32FromVarInt128Branchless(data, ip);
 }
+
+// INTERNAL_FORCEINLINE static U32 U32FromVarInt128(MVT_ProtobufData data, U64 *ip) {
+//     const U64 saved_ip = *ip;
+//     const U64 original_ip = saved_ip;
+//     const U32 orig = safe_cast_u32(DecodeVarInt128(data, 5, &original_ip));
+//     const U32 new = U32FromVarInt128Branchless(data, &saved_ip);
+//     ASSERT(orig == new, "Decoding mismatch, expected: %d, got: %d", orig, new);
+//     ASSERT(original_ip == saved_ip, "Decoding mismatch ips do not match");
+//     *ip = original_ip;
+// }
 
 INTERNAL_FORCEINLINE static MVT_PlotterInstruction
 PlotterInstructionFromProtobufData(MVT_ProtobufData data, U64 *ip) {
@@ -563,7 +628,8 @@ static void FeaturesFromProtobuf(VT_TileGeometry *tile_geometry, MVT_ProtobufDat
                 // TAGS:
                 assert(feature_field.wire_type == LEN);
                 const U32 tags_size = U32FromVarInt128(feature, &ip);
-                tags_range = (Range){.min = ip, .max = ip + tags_size};
+                tags_range = (Range){.min = safe_cast_s32_from_u64(ip),
+                                     .max = safe_cast_s32_from_u64(ip + tags_size)};
                 ip += tags_size;
                 feature_field_tags_count += 1;
                 assert(feature_field_tags_count < 2);
@@ -593,9 +659,9 @@ static void FeaturesFromProtobuf(VT_TileGeometry *tile_geometry, MVT_ProtobufDat
         assert(geometry_type != GEOMETRY_TYPE_UNKNOWN);
         feature_style_index = ValueFromLayerKeyFilter(style_map, layer_name, (String8){0}, 0,
                                                       tile_coordinate.level, geometry_type);
-        for (U64 i = (U64)tags_range.min; i < (U64)tags_range.max;) {
-            const U32 tag_key_index = U32FromVarInt128(feature, &i);
-            const U32 tag_value_index = U32FromVarInt128(feature, &i);
+        for (U64 j = (U64)tags_range.min; j < (U64)tags_range.max;) {
+            const U32 tag_key_index = U32FromVarInt128(feature, &j);
+            const U32 tag_value_index = U32FromVarInt128(feature, &j);
             assert(tag_key_index < (U32)keys.count);
             assert(tag_value_index < (U32)values.count);
             const String8 tag_key = keys.v[tag_key_index];

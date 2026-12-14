@@ -1330,7 +1330,7 @@ static void Earcut(TriangleArray *triangles, const Coord2Slice coords,
     // if the shape is not too simple, we'll use z-order curve hash later;
     // calculate polygon bbox
     ZOrderInfo bounds = {0};
-    bounds.hashing = coords.count > 160;
+    bounds.hashing = coords.count > 70;
     if (bounds.hashing) {
         S32 p = nodes.d[outerNode].next;
         bounds.minX = bounds.maxX = nodes.d[outerNode].x;
