@@ -82,13 +82,13 @@ INTERNAL_FORCEINLINE static __m512i parse_protobuf(const unsigned char *data,
     const __m512i compressed_ends =
         _mm512_permutexvar_epi8(lower_16_starts_to_full, set_indices_ends);
 
-    const __m512i length_per_lane =
-        _mm512_maskz_sub_epi8(0x1111111111111111UL, compressed_ends, compressed_starts);
-
     const __mmask64 byte_0 = 0x1111111111111111UL;
     const __mmask64 byte_1 = byte_0 << 1UL;
     const __mmask64 byte_2 = byte_0 << 2UL;
     const __mmask64 byte_3 = byte_0 << 3UL;
+
+    const __m512i length_per_lane =
+        _mm512_maskz_sub_epi8(byte_0, compressed_ends, compressed_starts);
 
     const __m512i seperated_bytes_0 =
         _mm512_maskz_permutexvar_epi8(byte_0, compressed_starts, protobuf_data_bytes);
@@ -153,14 +153,18 @@ INTERNAL_FORCEINLINE static __m512i parse_protobuf(const unsigned char *data,
  *
  *
  *
- * permute the data by the perm_indices but masked
- * 16x32 per_lane_0 = perm(data_bytes, perm_indices) & bits 7:0 set
- * 16x32 per_lane_1 = perm(data_bytes, perm_indices) & bits 15:8 set
- * 16x32 per_lane_2 = perm(data_bytes, perm_indices) & bits 23:16 set
- * 16x32 per_lane_3 = perm(data_bytes, perm_indices) & bits 31:24 set
+ * permute the data by the perm_indices
+ * 16x32 per_lane_0 = perm(data_bytes, perm_indices)
+ * 16x32 per_lane_1 = perm(data_bytes, perm_indices)
+ * 16x32 per_lane_2 = perm(data_bytes, perm_indices)
+ * 16x32 per_lane_3 = perm(data_bytes, perm_indices)
  *
  * shift the corresponding bytes to fix their correct position
  * or all the lanes together
+ * we now need to maks out the top bits of each lane.
+ *
+ * select a 7, 14, 21 or 28 bit mask based on the length of each lane
+ * and it with the ored together bytes.
  *
  * now each 32-bit lane holds a parsed varint!!!!
  *
